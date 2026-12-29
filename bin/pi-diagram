@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+"use strict";
+
+/**
+ * pi-diagram — one-command Mermaid work report for Pi agents.
+ * The caller supplies only the title, a few short notes/tests and an optional
+ * compact flow spec ("+ new route -> ~ service -> db"); the CLI owns layout,
+ * theme, colors, escaping, Mermaid generation, rendering and opening.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { buildReportHtml, collectGitChanges, flowToMermaid, changesToMermaid, parseFlow } from "../src/core.mjs";
+
+const HERE = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
+const MERMAID_JS = path.join(HERE, "..", "assets", "mermaid.min.js");
+
+function usage() {
+  return `pi-diagram — minimal-token Mermaid work reports
+
+Usage:
+  pi-diagram report -t "Title" [-n "point"]... [--test "check"]... [--flow "spec"]... [options]
+
+Caller supplies semantics only; the CLI chooses layout, theme, colors, escaping,
+Mermaid syntax, file naming and browser opening.
+
+Options:
+  -t, --title TEXT     Report title (default: "Work report")
+  -n, --note TEXT      Short summary bullet (repeatable)
+  --test TEXT          Verification performed, shown with a ✓ (repeatable)
+  --flow SPEC          Compact flow chain, repeatable; chains can also be separated by ";"
+                       Nodes: "->" or "→". Optional leading marker:
+                       + new, ~ changed, - removed, ! risk, ✓ verified
+                       Example: --flow "+ POST /export -> ~ ExportService -> orders db"
+  --cwd DIR            Repository directory for the changed-files map (default: cwd)
+  --no-changes         Do not include the automatic git change map
+  -o, --out FILE       Output HTML path (default: ~/.pi/reports/<timestamp>-<slug>.html)
+  --no-open            Do not open the report in the browser
+  --json               Print JSON result (implies --no-open)
+  --mermaid            Print only the generated Mermaid source (debug)
+  -h, --help           Show this help
+
+Environment:
+  PI_DIAGRAM_DIR       Default report directory (default: ~/.pi/reports)`;
+}
+
+function parseArgs(argv) {
+  const opts = {
+    title: "Work report",
+    notes: [],
+    tests: [],
+    flows: [],
+    cwd: process.cwd(),
+    noChanges: false,
+    out: null,
+    noOpen: false,
+    json: false,
+    mermaidOnly: false,
+    help: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => {
+      const v = argv[++i];
+      if (v === undefined) throw new Error(`${a} needs a value`);
+      return v;
+    };
+    if (a === "report") continue;
+    else if (a === "-h" || a === "--help") opts.help = true;
+    else if (a === "-t" || a === "--title") opts.title = next();
+    else if (a === "-n" || a === "--note") opts.notes.push(next());
+    else if (a === "--test") opts.tests.push(next());
+    else if (a === "--flow") opts.flows.push(next());
+    else if (a === "--cwd") opts.cwd = path.resolve(next());
+    else if (a === "--no-changes") opts.noChanges = true;
+    else if (a === "-o" || a === "--out") opts.out = path.resolve(next());
+    else if (a === "--no-open") opts.noOpen = true;
+    else if (a === "--json") opts.json = true;
+    else if (a === "--mermaid") opts.mermaidOnly = true;
+    else throw new Error(`unknown option: ${a}`);
+  }
+  return opts;
+}
+
+function slugify(title) {
+  const s = String(title)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return s || "report";
+}
+
+function timestamp(d = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function main() {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`pi-diagram: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(2);
+  }
+  if (opts.help) {
+    console.log(usage());
+    return;
+  }
+
+  const flow = parseFlow(opts.flows);
+  const changes = collectGitChanges(opts.cwd, { skip: opts.noChanges });
+  const hasChanges = !!(changes && changes.nodes.length > 0);
+  const hasFlow = flow.nodes.length > 0;
+  const notes = opts.notes.map((s) => String(s).trim()).filter(Boolean);
+  const tests = opts.tests.map((s) => String(s).trim()).filter(Boolean);
+
+  if (!hasFlow && !hasChanges && notes.length === 0 && tests.length === 0) {
+    console.error("pi-diagram: nothing to report (pass --flow, add notes, or run in a git repo with changes)");
+    process.exit(2);
+  }
+
+  const changesForReport = hasChanges ? changes : null;
+
+  if (opts.mermaidOnly) {
+    if (hasFlow) process.stdout.write(flowToMermaid(flow));
+    if (hasFlow && hasChanges) process.stdout.write("\n");
+    if (hasChanges) process.stdout.write(changesToMermaid(changesForReport));
+    if (!hasFlow && !hasChanges) console.error("pi-diagram: no diagram to print");
+    return;
+  }
+
+  let mermaidJs = "";
+  try {
+    mermaidJs = fs.readFileSync(MERMAID_JS, "utf8");
+  } catch {
+    console.error(`pi-diagram: missing Mermaid asset at ${MERMAID_JS}`);
+    process.exit(1);
+  }
+
+  const createdAt = new Date();
+  const html = buildReportHtml({
+    title: opts.title,
+    createdAt: createdAt.toISOString(),
+    flow: hasFlow ? flow : null,
+    changes: changesForReport,
+    notes,
+    tests,
+    mermaidJs,
+  });
+
+  const reportsDir = process.env.PI_DIAGRAM_DIR || path.join(os.homedir(), ".pi", "reports");
+  const outFile = opts.out || path.join(reportsDir, `${timestamp(createdAt)}-${slugify(opts.title)}.html`);
+  fs.mkdirSync(path.dirname(outFile), { recursive: true });
+  fs.writeFileSync(outFile, html);
+
+  let opened = false;
+  if (!opts.noOpen && !opts.json) {
+    const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+    const args = process.platform === "win32" ? ["/c", "start", "", outFile] : [outFile];
+    try {
+      spawn(opener, args, { detached: true, stdio: "ignore" }).unref();
+      opened = true;
+    } catch {
+      /* opening is best effort */
+    }
+  }
+
+  if (opts.json) {
+    const result = {
+      file: outFile,
+      title: opts.title,
+      createdAt: createdAt.toISOString(),
+      notes,
+      tests,
+      flowMermaid: hasFlow ? flowToMermaid(flow) : null,
+      changesMermaid: hasChanges ? changesToMermaid(changesForReport) : null,
+      changes: hasChanges
+        ? {
+            source: changes.source,
+            root: changes.root,
+            branch: changes.branch,
+            aggregated: changes.aggregated,
+            counts: changes.counts,
+            files: changes.files.map((f) => ({
+              path: f.rel,
+              status: f.status,
+              added: f.added,
+              deleted: f.deleted,
+              isTest: f.isTest,
+            })),
+          }
+        : null,
+      opened,
+    };
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+
+  console.log(`${opened ? "Opened" : "Report"}: ${outFile}`);
+}
+
+main();

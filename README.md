@@ -1,0 +1,93 @@
+# pi-diagram
+
+Minimal-token Mermaid work reports for Pi agents. Instead of dumping a long description of what it did, the agent runs one tiny CLI command; the CLI handles everything visual (layout, theme, colors, escaping, Mermaid syntax, validation-by-construction, rendering, browser opening) and produces a clean HTML report with:
+
+- an optional **flow diagram** built from a compact semantic chain (`+ new route -> ~ service -> db`)
+- an automatic **changed-components diagram** from git (added/changed/removed, grouped by directory, import edges between changed files, diff stats)
+- a short **summary/verification panel** (notes + ✓ checks)
+
+The agent supplies only semantics — no Mermaid, no styles, no layout choices.
+
+## Why it stays cheap
+
+- The diagram artifact lives in a file/browser, not in the conversation: no SVG/image tokens in context.
+- Mermaid source is generated programmatically from sanitized labels and fixed class names, so the model can't produce broken Mermaid or fiddly styling.
+- Git status, diff stats, grouping and import edges are collected by the CLI, not narrated by the model.
+- A skill (`skills/visual-report/SKILL.md`) tells the agent to spend ~30–80 tokens calling it and reply with just the report path + 2–4 short bullets.
+
+## Install
+
+```sh
+ln -sf ~/dev/pi-diagram/bin/pi-diagram ~/.pi/agent/bin/pi-diagram
+ln -sf ~/dev/pi-diagram/bin/pi-diagram ~/.local/bin/pi-diagram
+ln -sfn ~/dev/pi-diagram/skill ~/.pi/agent/skills/visual-report
+```
+
+Reload Pi (or start a new session) to pick up the `visual-report` skill.
+
+## Usage
+
+```sh
+pi-diagram report -t "Add CSV export" \
+  -n "New /api/export route streams orders" \
+  -n "ExportService handles paging" \
+  --test "pnpm test" \
+  --flow "+ POST /api/export -> ~ ExportService -> orders db"
+```
+
+Options:
+
+| Flag | Purpose |
+|---|---|
+| `-t, --title TEXT` | Report title |
+| `-n, --note TEXT` | Summary bullet (repeatable) |
+| `--test TEXT` | Verification check, shown with ✓ (repeatable) |
+| `--flow SPEC` | Compact flow chain (repeatable, `;` separates chains) |
+| `--cwd DIR` | Repository for the auto change map (default: cwd) |
+| `--no-changes` | Skip the automatic git change map |
+| `-o, --out FILE` | Explicit output path (default `~/.pi/reports/<timestamp>-<slug>.html`) |
+| `--no-open` | Don't open the browser |
+| `--json` | Print result JSON (implies `--no-open`) |
+| `--mermaid` | Print generated Mermaid source only (debugging) |
+
+### Flow syntax
+
+Chains are separated by `;` or newlines; nodes are separated by `->` or `→`. A node may start with a status marker:
+
+| Marker | Meaning |
+|---|---|
+| `+` | new |
+| `~` | changed |
+| `-` | removed |
+| `!` | risk / blocked |
+| `✓` | verified |
+
+Repeating the same label reuses the node, so `a -> b; a -> c` branches. No styles, directions or Mermaid syntax are accepted — those are fixed by the CLI.
+
+### Automatic change map
+
+- Working tree changes via `git status` (untracked → new, modified → changed, deleted → removed).
+- If the tree is clean and the latest commit is ≤ 6 hours old, falls back to the last commit.
+- ≤ 24 changed files: one node per file grouped by directory; larger changes aggregate by directory.
+- Relative imports between changed JS/TS files become edges (`new.ts -> lib.ts`).
+- File details, `+/-` line stats and a copyable Mermaid source panel are included in the report.
+
+### Report output
+
+A single self-contained HTML file (Mermaid 11 bundled from `assets/mermaid.min.js`, no network needed) with a flow card, changed-components card, summary/verification card and semantic legend. Uses Mermaid's base theme with fixed colors for the six semantic statuses.
+
+## Tests
+
+```sh
+node --test tests/
+```
+
+Covers flow parsing/markers/merging, label sanitization, Mermaid generation, git working-tree + last-commit change maps, import edges, large-change aggregation, HTML escaping, and CLI end-to-end runs in temp git repos.
+
+## Files
+
+- `bin/pi-diagram` — CLI entry point
+- `src/core.mjs` — parser, git collector, Mermaid generator, HTML report builder
+- `assets/mermaid.min.js` — vendored Mermaid 11 (MIT) for offline rendering
+- `skill/SKILL.md` — Pi skill describing when and how the agent calls it
+- `tests/selftest.test.mjs` — tests

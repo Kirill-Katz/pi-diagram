@@ -1,0 +1,16 @@
+{
+  "name": "pi-diagram",
+  "version": "0.1.0",
+  "description": "Minimal-token Mermaid work reports for Pi agents — semantic CLI that hides theme, layout, styling, escaping and rendering behind one command",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "pi-diagram": "./bin/pi-diagram"
+  },
+  "scripts": {
+    "test": "node --test tests/"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
