@@ -2,7 +2,7 @@
 
 Minimal-token Mermaid work reports for Pi agents. Instead of dumping a long description of what it did, the agent runs one tiny CLI command; the CLI handles everything visual (layout, theme, colors, escaping, Mermaid syntax, validation-by-construction, rendering, browser opening) and produces a clean HTML report with:
 
-- an optional **flow diagram** built from a compact semantic chain (`+ new route -> ~ service -> db`)
+- an optional diagram from a compact semantic spec: layered/branching **flow** (groups, edge labels, node shapes), **sequence** diagrams, or **state** machines
 - an automatic **changed-components diagram** from git (added/changed/removed, grouped by directory, import edges between changed files, diff stats)
 - a short **summary/verification panel** (notes + ✓ checks)
 
@@ -46,7 +46,9 @@ Options:
 | `-t, --title TEXT` | Report title |
 | `-n, --note TEXT` | Summary bullet (repeatable) |
 | `--test TEXT` | Verification check, shown with ✓ (repeatable) |
-| `--flow SPEC` | Compact flow chain (repeatable, `;` separates chains) |
+| `--flow SPEC` | Compact diagram spec (repeatable) |
+| `-k, --diagram KIND` | `flow` (default), `sequence`, or `state` |
+| `-D, --direction DIR` | Flow direction `LR` (default), `RL`, `TB`, `BT` |
 | `--cwd DIR` | Repository for the auto change map (default: cwd) |
 | `--no-changes` | Skip the automatic git change map |
 | `-o, --out FILE` | Explicit output path (default `~/.pi/reports/<timestamp>-<slug>.html`) |
@@ -54,19 +56,26 @@ Options:
 | `--json` | Print result JSON (implies `--no-open`) |
 | `--mermaid` | Print generated Mermaid source only (debugging) |
 
-### Flow syntax
+### Diagram syntax
 
-Chains are separated by `;` or newlines; nodes are separated by `->` or `→`. A node may start with a status marker:
+Statements are separated by `;` or newlines. Arrows are `->` or `→`. A node may start with a status marker and a type:
 
-| Marker | Meaning |
-|---|---|
-| `+` | new |
-| `~` | changed |
-| `-` | removed |
-| `!` | risk / blocked |
-| `✓` | verified |
+| Marker | Meaning | Type | Shape |
+|---|---|---|---|
+| `+` | new | `@api` | subroutine |
+| `~` | changed | `@db` / `@store` | cylinder |
+| `-` | removed | `@decision` | diamond |
+| `!` | risk / blocked | `@queue` | hexagon |
+| `✓` | verified | `@actor` | stadium |
+| | | `@note` | rounded |
 
-Repeating the same label reuses the node, so `a -> b; a -> c` branches. No styles, directions or Mermaid syntax are accepted — those are fixed by the CLI.
+- **Groups/layers**: prefix a statement with `[Group Name]` → Mermaid subgraph with alternating tint.
+- **Edge labels**: `A -> B : calls`; multiple edges between the same nodes with different labels are kept.
+- **Chains**: `A -> B -> C` (unlabeled, or labels attach to the incoming edge).
+- **Sequence mode** (`--diagram sequence`): `A -> B : request`, `B --> A : response`, `note over B : ...`
+- **State mode** (`--diagram state`): `[*] -> Idle : boot`, `Idle -> Running : start`, `Running -> [*] : done`
+- **Direction** (`-D/--direction LR|RL|TB|BT`, flow only; default `LR`, `TB` reads better for layered groups).
+- Repeating a node label reuses the node. Long plain unlabeled chains (≥8 nodes) trigger a stderr warning suggesting groups/labels/other diagram kinds. No Mermaid, styles or classDefs from the caller — the CLI owns those.
 
 ### Automatic change map
 

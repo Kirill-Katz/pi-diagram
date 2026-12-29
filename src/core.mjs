@@ -32,6 +32,14 @@ const MARKER_STATUS = {
   "✔": "verified",
 };
 
+function escHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 export function cleanLabel(text, max = 90) {
   let s = String(text ?? "")
     .replace(/[\u0000-\u001f\u007f]/g, " ")
@@ -39,6 +47,7 @@ export function cleanLabel(text, max = 90) {
     .trim();
   s = s
     .replace(/<[^>]*>/g, " ")
+    .replace(/[\[\]{}|]/g, " ")
     .replace(/[<>]/g, "")
     .replace(/"/g, "'")
     .replace(/\s+/g, " ")
@@ -48,87 +57,346 @@ export function cleanLabel(text, max = 90) {
   return s;
 }
 
-function escHtml(s) {
-  return String(s ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+export const NODE_TYPES = {
+  db: { open: "[(", close: ")]" },
+  store: { open: "[(", close: ")]" },
+  api: { open: "[[", close: "]]" },
+  decision: { open: "{", close: "}" },
+  queue: { open: "{{", close: "}}" },
+  actor: { open: "([", close: "])" },
+  note: { open: "(", close: ")" },
+  task: { open: "[", close: "]" },
+};
+
+const GROUP_STYLES = [
+  "fill:#f8fafc,stroke:#cbd5e1,color:#334155",
+  "fill:#eff6ff,stroke:#bfdbfe,color:#1e3a8a",
+  "fill:#f5f3ff,stroke:#ddd6fe,color:#4c1d95",
+  "fill:#ecfdf5,stroke:#a7f3d0,color:#064e3b",
+  "fill:#fff7ed,stroke:#fed7aa,color:#7c2d12",
+  "fill:#fdf2f8,stroke:#fbcfe8,color:#831843",
+];
+
+function eachStatement(specs, fn) {
+  for (const spec of specs ?? []) {
+    if (typeof spec !== "string") continue;
+    for (const raw of spec.split(/[\n;]+/)) {
+      let stmt = raw.trim();
+      if (!stmt) continue;
+      let group = null;
+      const gm = stmt.match(/^\[(?!\*\])([^\]]+)\]\s*(.*)$/);
+      if (gm) {
+        group = gm[1].trim();
+        stmt = gm[2].trim();
+      }
+      if (!stmt) continue;
+      fn(stmt, group);
+    }
+  }
+}
+
+function peelEdgeLabel(part) {
+  const m = part.match(/^(.+?)\s*:\s+(.+)$/);
+  if (m) return { text: m[1].trim(), label: m[2].trim() };
+  return { text: part, label: null };
+}
+
+function cleanEdgeLabel(text, max = 60) {
+  let s = String(text ?? "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/[|"]/g, " ")
+    .replace(/[<>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (s.length > max) s = `${s.slice(0, max - 1).trimEnd()}…`;
+  return s;
+}
+
+function parseNodeText(raw) {
+  let text = String(raw).trim();
+  let status = "plain";
+  let type = null;
+  const sm = text.match(/^([+~\-!✓✔])\s*(.+)$/);
+  if (sm) {
+    status = MARKER_STATUS[sm[1]];
+    text = sm[2].trim();
+  }
+  const tm = text.match(/^@([a-zA-Z]+)\s+(.+)$/);
+  if (tm && NODE_TYPES[tm[1].toLowerCase()]) {
+    type = tm[1].toLowerCase();
+    text = tm[2].trim();
+  }
+  return { text, status, type };
 }
 
 /**
- * Parse a compact flow spec. Chains separated by newline or ';', nodes separated by '->' or '→'.
- * A node may start with a status marker: + new, ~ changed, - removed, ! risk, ✓ verified.
+ * Parse a compact diagram spec.
+ * Statements are separated by newline or ';'.
+ * Optional leading "[Group]" assigns the mentioned nodes to a layer/group.
+ * Flow edges: "A -> B", chains "A -> B -> C", optional edge labels "A -> B : calls".
+ * Node markers: + new, ~ changed, - removed, ! risk, ✓ verified; optional @db/@api/@decision/@queue/@actor/@note.
  * Repeated labels reuse the same node.
  */
-export function parseFlow(specs) {
+export function parseFlow(specs, opts = {}) {
   const nodes = [];
-  const byLabel = new Map();
+  const byKey = new Map();
   const edges = [];
   const edgeSet = new Set();
+  const groups = [];
+  const groupByKey = new Map();
 
-  const addNode = (raw) => {
-    let text = String(raw).trim();
-    let status = "plain";
-    const m = text.match(/^([+~\-!✓✔])\s*(.+)$/);
-    if (m) {
-      status = MARKER_STATUS[m[1]];
-      text = m[2].trim();
-    }
+  const getGroupId = (label) => {
+    const key = cleanLabel(label, 60).toLowerCase();
+    if (groupByKey.has(key)) return groupByKey.get(key);
+    const id = `g${groups.length + 1}`;
+    groups.push({ id, label: cleanLabel(label, 60) });
+    groupByKey.set(key, id);
+    return id;
+  };
+
+  const addNode = (raw, groupLabel) => {
+    const { text, status, type } = parseNodeText(raw);
     if (!text) return null;
     const key = text.toLowerCase();
-    const existing = byLabel.get(key);
+    const groupId = groupLabel ? getGroupId(groupLabel) : null;
+    const existing = byKey.get(key);
     if (existing) {
       if (status !== "plain" && existing.status === "plain") existing.status = status;
+      if (type && !existing.type) existing.type = type;
+      if (groupId) existing.groupId = groupId;
       return existing;
     }
-    const node = { id: `n${nodes.length + 1}`, label: cleanLabel(text), status };
-    byLabel.set(key, node);
+    const node = { id: `n${nodes.length + 1}`, label: cleanLabel(text), status, type, groupId };
+    byKey.set(key, node);
     nodes.push(node);
     return node;
   };
 
-  for (const spec of specs ?? []) {
-    if (typeof spec !== "string") continue;
-    for (const chain of spec.split(/[\n;]+/)) {
-      if (!chain.trim()) continue;
-      const parts = chain
-        .split(/\s*(?:->|→)\s*/)
-        .map((p) => p.trim())
-        .filter(Boolean);
-      let prev = null;
-      for (const part of parts) {
-        const node = addNode(part);
-        if (!node) continue;
-        if (prev && prev !== node) {
-          const k = `${prev.id}->${node.id}`;
-          if (!edgeSet.has(k)) {
-            edgeSet.add(k);
-            edges.push({ from: prev.id, to: node.id });
-          }
-        }
-        prev = node;
+  eachStatement(specs, (stmt, groupLabel) => {
+    const parts = stmt
+      .split(/\s*(?:-->|->|→)\s*/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    let prev = null;
+    for (let i = 0; i < parts.length; i++) {
+      let text = parts[i];
+      let label = null;
+      if (i > 0) {
+        const peeled = peelEdgeLabel(parts[i]);
+        text = peeled.text;
+        label = peeled.label;
       }
+      const node = addNode(text, groupLabel);
+      if (!node) continue;
+      if (prev) {
+        if (prev === node) {
+          prev = node;
+          continue;
+        }
+        const cl = label ? cleanEdgeLabel(label) : null;
+        const k = `${prev.id}->${node.id}->${cl ?? ""}`;
+        if (!edgeSet.has(k)) {
+          edgeSet.add(k);
+          edges.push({ from: prev.id, to: node.id, ...(cl ? { label: cl } : {}) });
+        }
+      }
+      prev = node;
     }
-  }
-  return { nodes, edges };
+  });
+
+  return { kind: "flow", direction: opts.direction || "LR", nodes, edges, groups };
 }
 
-export function flowToMermaid(flow, direction = "LR") {
-  const lines = [`flowchart ${direction}`, ...CLASS_DEFS];
+/**
+ * Sequence spec: "Client -> API : POST /search", "API --> Client : results",
+ * "note over API : caches by tenant". Dashed arrows are responses.
+ */
+export function parseSequence(specs) {
+  const participants = [];
+  const byKey = new Map();
+  const events = [];
+
+  const getParticipant = (raw) => {
+    const { text } = parseNodeText(raw);
+    if (!text) return null;
+    const key = text.toLowerCase();
+    let p = byKey.get(key);
+    if (!p) {
+      p = { id: `a${participants.length + 1}`, label: cleanLabel(text, 60) };
+      byKey.set(key, p);
+      participants.push(p);
+    }
+    return p;
+  };
+
+  eachStatement(specs, (stmt) => {
+    const note = stmt.match(/^note\s+(?:over\s+)?(.+?)\s*:\s*(.+)$/i);
+    if (note) {
+      const who = getParticipant(note[1].trim());
+      if (who) events.push({ type: "note", who: who.id, text: cleanLabel(note[2], 140) });
+      return;
+    }
+    const m = stmt.match(/^(.+?)\s*(-->>|->>|-->|->|→)\s*(.+?)(?:\s*:\s*(.+))?$/);
+    if (!m) return;
+    const from = getParticipant(m[1].trim());
+    const to = getParticipant(m[3].trim());
+    if (!from || !to) return;
+    const op = m[2];
+    const dashed = op === "-->" || op === "-->>";
+    const label = m[4] ? cleanLabel(m[4], 140) : "";
+    events.push({ type: "message", from: from.id, to: to.id, text: label, dashed });
+  });
+
+  return { kind: "sequence", participants, events, nodes: participants, edges: [], groups: [] };
+}
+
+/** State spec: "[*] -> Idle : boot", "Idle -> Running : start", "Running -> [*] : done". */
+export function parseState(specs) {
+  const nodes = [];
+  const byKey = new Map();
+  const edges = [];
+  const edgeSet = new Set();
+  const START = "[*]";
+
+  const addNode = (raw) => {
+    const { text, status, type } = parseNodeText(raw);
+    if (!text) return null;
+    if (text === START) return { id: START, label: START, special: true };
+    const key = text.toLowerCase();
+    let node = byKey.get(key);
+    if (!node) {
+      node = { id: `s${nodes.length + 1}`, label: cleanLabel(text), status, type };
+      byKey.set(key, node);
+      nodes.push(node);
+    }
+    return node;
+  };
+
+  eachStatement(specs, (stmt) => {
+    const parts = stmt
+      .split(/\s*(?:-->|->|→)\s*/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    let prev = null;
+    for (let i = 0; i < parts.length; i++) {
+      let text = parts[i];
+      let label = null;
+      if (i > 0) {
+        const peeled = peelEdgeLabel(parts[i]);
+        text = peeled.text;
+        label = peeled.label;
+      }
+      const node = addNode(text);
+      if (!node) continue;
+      if (prev) {
+        const cl = label ? cleanEdgeLabel(label, 60) : null;
+        const k = `${prev.id}->${node.id}->${cl ?? ""}`;
+        if (!edgeSet.has(k)) {
+          edgeSet.add(k);
+          edges.push({ from: prev.id, to: node.id, ...(cl ? { label: cl } : {}) });
+        }
+      }
+      prev = node;
+    }
+  });
+
+  return { kind: "state", nodes, edges, groups: [] };
+}
+
+function nodeLine(n) {
+  const shape = NODE_TYPES[n.type] ?? NODE_TYPES.task;
+  return `  ${n.id}${shape.open}"${n.label}"${shape.close}:::${STATUS_CLASS[n.status] ?? STATUS_CLASS.plain}`;
+}
+
+export function flowToMermaid(flow, direction) {
+  const dir = direction || flow.direction || "LR";
+  const lines = [`flowchart ${dir}`, ...CLASS_DEFS];
+  const nodesByGroup = new Map();
+  for (const g of flow.groups ?? []) nodesByGroup.set(g.id, []);
+  const ungrouped = [];
   for (const n of flow.nodes) {
-    lines.push(`  ${n.id}["${n.label}"]:::${STATUS_CLASS[n.status] ?? STATUS_CLASS.plain}`);
+    if (n.groupId && nodesByGroup.has(n.groupId)) nodesByGroup.get(n.groupId).push(n);
+    else ungrouped.push(n);
   }
-  for (const e of flow.edges) lines.push(`  ${e.from} --> ${e.to}`);
+  let gi = 0;
+  for (const g of flow.groups ?? []) {
+    const arr = nodesByGroup.get(g.id) ?? [];
+    if (!arr.length) continue;
+    gi += 1;
+    lines.push(`  subgraph ${g.id}["${g.label}"]`);
+    for (const n of arr) lines.push(nodeLine(n));
+    lines.push("  end");
+    lines.push(`  style ${g.id} ${GROUP_STYLES[(gi - 1) % GROUP_STYLES.length]}`);
+  }
+  for (const n of ungrouped) lines.push(nodeLine(n));
+  for (const e of flow.edges) {
+    lines.push(e.label ? `  ${e.from} -->|${e.label}| ${e.to}` : `  ${e.from} --> ${e.to}`);
+  }
   return `${lines.join("\n")}\n`;
+}
+
+export function sequenceToMermaid(seq) {
+  const lines = ["sequenceDiagram"];
+  for (const p of seq.participants) lines.push(`  participant ${p.id} as ${p.label}`);
+  for (const e of seq.events) {
+    if (e.type === "note") lines.push(`  Note over ${e.who}: ${e.text}`);
+    else lines.push(`  ${e.from}${e.dashed ? "-->>" : "->>"}${e.to}: ${e.text || " "}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function stateToMermaid(state) {
+  const lines = ["stateDiagram-v2"];
+  for (const n of state.nodes) lines.push(`  state "${n.label}" as ${n.id}`);
+  for (const e of state.edges) {
+    const from = e.from === "[*]" ? "[*]" : e.from;
+    const to = e.to === "[*]" ? "[*]" : e.to;
+    lines.push(`  ${from} --> ${to}${e.label ? ` : ${e.label}` : ""}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function diagramToMermaid(diagram, direction) {
+  if (!diagram) return "";
+  if (diagram.kind === "sequence") return sequenceToMermaid(diagram);
+  if (diagram.kind === "state") return stateToMermaid(diagram);
+  return flowToMermaid(diagram, direction);
+}
+
+export function hasDiagramContent(diagram) {
+  if (!diagram) return false;
+  if (diagram.kind === "sequence") return diagram.events.some((e) => e.type === "message");
+  if (diagram.kind === "state") return diagram.nodes.length > 0 || diagram.edges.length > 0;
+  return diagram.nodes.length > 0;
+}
+
+export function lintDiagram(diagram) {
+  const warnings = [];
+  if (!diagram || diagram.kind !== "flow") return warnings;
+  const n = diagram.nodes.length;
+  const e = diagram.edges.length;
+  const groups = diagram.groups?.length ?? 0;
+  const degree = new Map();
+  for (const edge of diagram.edges) {
+    degree.set(edge.from, (degree.get(edge.from) ?? 0) + 1);
+    degree.set(edge.to, (degree.get(edge.to) ?? 0) + 1);
+  }
+  const maxDeg = Math.max(0, ...degree.values());
+  const hasLabels = diagram.edges.some((edge) => edge.label);
+  if (n >= 8 && groups === 0 && !hasLabels && e === n - 1 && maxDeg <= 2) {
+    warnings.push(
+      `flow has ${n} nodes in a plain chain with no groups, edge labels, or branches — add [Group] layers, labels (A -> B : does), @types (db/api/decision/queue/actor), or use --diagram sequence|state`,
+    );
+  }
+  return warnings;
 }
 
 export function changesToMermaid(changes, direction = "TB") {
   const lines = [`flowchart ${direction}`, ...CLASS_DEFS];
   const nodeById = new Map(changes.nodes.map((n) => [n.id, n]));
-  const nodeLine = (n) => `  ${n.id}["${n.label}"]:::${STATUS_CLASS[n.status] ?? STATUS_CLASS.plain}`;
+  const nodeText = (n) => `  ${n.id}["${n.label}"]:::${STATUS_CLASS[n.status] ?? STATUS_CLASS.plain}`;
   if (changes.aggregated) {
-    for (const n of changes.nodes) lines.push(nodeLine(n));
+    for (const n of changes.nodes) lines.push(nodeText(n));
   } else {
     let gi = 0;
     for (const g of changes.groups) {
@@ -137,7 +405,7 @@ export function changesToMermaid(changes, direction = "TB") {
       lines.push(`  subgraph ${gid}["${cleanLabel(g.label)}"]`);
       for (const nid of g.nodeIds) {
         const n = nodeById.get(nid);
-        if (n) lines.push(`  ${nodeLine(n)}`);
+        if (n) lines.push(nodeText(n));
       }
       lines.push("  end");
     }
@@ -470,15 +738,17 @@ function legendHtml() {
 }
 
 export function buildReportHtml({ title, createdAt, flow, changes, notes, tests, mermaidJs }) {
-  const flowMermaid = flow && flow.nodes.length ? flowToMermaid(flow) : null;
+  const diagramMermaid = flow && hasDiagramContent(flow) ? diagramToMermaid(flow) : null;
   const changesMermaid = changes && changes.nodes.length ? changesToMermaid(changes) : null;
+  const diagramTitle = flow?.kind === "sequence" ? "Sequence" : flow?.kind === "state" ? "State" : "Flow";
+  const diagramLegend = !flow || flow.kind === "flow" ? legendHtml() : "";
 
   const cards = [];
-  if (flowMermaid) {
+  if (diagramMermaid) {
     cards.push(`<section class="card">
-  <div class="card-head"><h2>Flow</h2>${legendHtml()}</div>
-  <pre class="mermaid">${escHtml(flowMermaid)}</pre>
-  <details class="source"><summary>Mermaid source</summary><pre>${escHtml(flowMermaid)}</pre></details>
+  <div class="card-head"><h2>${diagramTitle}</h2>${diagramLegend}</div>
+  <pre class="mermaid">${escHtml(diagramMermaid)}</pre>
+  <details class="source"><summary>Mermaid source</summary><pre>${escHtml(diagramMermaid)}</pre></details>
 </section>`);
   }
   if (changesMermaid) {
@@ -582,8 +852,11 @@ export function buildReportHtml({ title, createdAt, flow, changes, notes, tests,
     theme: "base",
     securityLevel: "strict",
     fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif',
-    flowchart: { curve: "basis", htmlLabels: true, nodeSpacing: 34, rankSpacing: 48, padding: 12 },
+    flowchart: { curve: "basis", htmlLabels: true, nodeSpacing: 44, rankSpacing: 64, padding: 14 },
+    sequence: { actorMargin: 46, messageMargin: 34, mirrorActors: true, wrap: true },
+    state: { useMaxWidth: true },
     themeVariables: {
+      edgeLabelBackground: "#ffffff",
       fontSize: "14px",
       primaryColor: "#f1f5f9",
       primaryTextColor: "#0f172a",

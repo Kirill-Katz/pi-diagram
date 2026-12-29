@@ -13,7 +13,17 @@ import path from "node:path";
 import os from "node:os";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { buildReportHtml, collectGitChanges, flowToMermaid, changesToMermaid, parseFlow } from "../src/core.mjs";
+import {
+  buildReportHtml,
+  collectGitChanges,
+  diagramToMermaid,
+  changesToMermaid,
+  hasDiagramContent,
+  lintDiagram,
+  parseFlow,
+  parseSequence,
+  parseState,
+} from "../src/core.mjs";
 
 const HERE = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
 const MERMAID_JS = path.join(HERE, "..", "assets", "mermaid.min.js");
@@ -31,10 +41,20 @@ Options:
   -t, --title TEXT     Report title (default: "Work report")
   -n, --note TEXT      Short summary bullet (repeatable)
   --test TEXT          Verification performed, shown with a ✓ (repeatable)
-  --flow SPEC          Compact flow chain, repeatable; chains can also be separated by ";"
-                       Nodes: "->" or "→". Optional leading marker:
-                       + new, ~ changed, - removed, ! risk, ✓ verified
-                       Example: --flow "+ POST /export -> ~ ExportService -> orders db"
+  --flow SPEC          Compact diagram spec, repeatable; statements separated by ";" or newline.
+                       Arrows: "->" or "→"; optional edge label after " : ".
+                       Groups: prefix a statement with "[Layer Name]".
+                       Node markers: + new, ~ changed, - removed, ! risk, ✓ verified;
+                       node types: @db @api @decision @queue @actor @note @task.
+                       Flow example:
+                         --flow "[API] + POST /export -> ~ ExportService : calls"
+                         --flow "[Data] ~ ExportService -> @db orders"
+                       Sequence example (--diagram sequence):
+                         --flow "Client -> API : POST /search; API --> Client : results"
+                       State example (--diagram state):
+                         --flow "[*] -> Idle : boot; Idle -> Running : start"
+  -k, --diagram KIND   flow (default), sequence, or state
+  -D, --direction DIR  Flow direction: LR (default) or TB
   --cwd DIR            Repository directory for the changed-files map (default: cwd)
   --no-changes         Do not include the automatic git change map
   -o, --out FILE       Output HTML path (default: ~/.pi/reports/<timestamp>-<slug>.html)
@@ -53,6 +73,8 @@ function parseArgs(argv) {
     notes: [],
     tests: [],
     flows: [],
+    diagram: "flow",
+    direction: null,
     cwd: process.cwd(),
     noChanges: false,
     out: null,
@@ -74,7 +96,16 @@ function parseArgs(argv) {
     else if (a === "-n" || a === "--note") opts.notes.push(next());
     else if (a === "--test") opts.tests.push(next());
     else if (a === "--flow") opts.flows.push(next());
-    else if (a === "--cwd") opts.cwd = path.resolve(next());
+    else if (a === "-k" || a === "--diagram") {
+      const v = next().toLowerCase();
+      const norm = v === "seq" ? "sequence" : v;
+      if (!["flow", "sequence", "state"].includes(norm)) throw new Error(`--diagram must be flow, sequence, or state (got ${v})`);
+      opts.diagram = norm;
+    } else if (a === "-D" || a === "--direction") {
+      const v = next().toUpperCase();
+      if (!["LR", "RL", "TB", "BT"].includes(v)) throw new Error(`--direction must be LR, RL, TB, or BT (got ${v})`);
+      opts.direction = v;
+    } else if (a === "--cwd") opts.cwd = path.resolve(next());
     else if (a === "--no-changes") opts.noChanges = true;
     else if (a === "-o" || a === "--out") opts.out = path.resolve(next());
     else if (a === "--no-open") opts.noOpen = true;
@@ -112,10 +143,14 @@ function main() {
     return;
   }
 
-  const flow = parseFlow(opts.flows);
+  let flow;
+  if (opts.diagram === "sequence") flow = parseSequence(opts.flows);
+  else if (opts.diagram === "state") flow = parseState(opts.flows);
+  else flow = parseFlow(opts.flows, { direction: opts.direction || "LR" });
   const changes = collectGitChanges(opts.cwd, { skip: opts.noChanges });
   const hasChanges = !!(changes && changes.nodes.length > 0);
-  const hasFlow = flow.nodes.length > 0;
+  const hasFlow = hasDiagramContent(flow);
+  for (const warning of hasFlow ? lintDiagram(flow) : []) console.error(`pi-diagram: warning: ${warning}`);
   const notes = opts.notes.map((s) => String(s).trim()).filter(Boolean);
   const tests = opts.tests.map((s) => String(s).trim()).filter(Boolean);
 
@@ -126,9 +161,11 @@ function main() {
 
   const changesForReport = hasChanges ? changes : null;
 
+  const flowMermaid = hasFlow ? diagramToMermaid(flow) : null;
+
   if (opts.mermaidOnly) {
-    if (hasFlow) process.stdout.write(flowToMermaid(flow));
-    if (hasFlow && hasChanges) process.stdout.write("\n");
+    if (flowMermaid) process.stdout.write(flowMermaid);
+    if (flowMermaid && hasChanges) process.stdout.write("\n");
     if (hasChanges) process.stdout.write(changesToMermaid(changesForReport));
     if (!hasFlow && !hasChanges) console.error("pi-diagram: no diagram to print");
     return;
@@ -177,7 +214,9 @@ function main() {
       createdAt: createdAt.toISOString(),
       notes,
       tests,
-      flowMermaid: hasFlow ? flowToMermaid(flow) : null,
+      diagram: opts.diagram,
+      direction: flow.direction ?? null,
+      flowMermaid,
       changesMermaid: hasChanges ? changesToMermaid(changesForReport) : null,
       changes: hasChanges
         ? {

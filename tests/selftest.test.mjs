@@ -233,6 +233,111 @@ test("CLI --out writes to an explicit path", () => {
   assert.match(fs.readFileSync(outFile, "utf8"), /Explicit/);
 });
 
+
+// ---------- rich diagrams: groups, edge labels, node types ----------
+test("parseFlow supports groups, edge labels and node types", () => {
+  const flow = core.parseFlow([
+    "[API] + @api POST /search -> ~ ExportService : calls",
+    "[Data] ~ ExportService -> @db orders : reads; ~ ExportService -> @queue search docs : emits",
+  ]);
+  assert.deepEqual(flow.groups.map((g) => g.label), ["API", "Data"]);
+  const byLabel = new Map(flow.nodes.map((n) => [n.label, n]));
+  assert.equal(byLabel.get("POST /search").type, "api");
+  assert.equal(byLabel.get("POST /search").status, "added");
+  assert.equal(byLabel.get("POST /search").groupId, "g1");
+  assert.equal(byLabel.get("orders").type, "db");
+  assert.equal(byLabel.get("orders").groupId, "g2");
+
+  const mermaid = core.flowToMermaid(flow);
+  assert.match(mermaid, /subgraph g1\["API"\]/);
+  assert.match(mermaid, /subgraph g2\["Data"\]/);
+  assert.match(mermaid, /style g1 fill:/);
+  assert.match(mermaid, /n1\[\["POST \/search"\]\]:::s-added/);
+  assert.match(mermaid, /n3\[\("orders"\)\]:::s-plain/);
+  assert.match(mermaid, /-->\|calls\|/);
+  assert.match(mermaid, /-->\|reads\|/);
+  assert.match(mermaid, /-->\|emits\|/);
+});
+
+test("flow node shapes and direction", () => {
+  const flow = core.parseFlow(
+    ["@db Database -> @decision Valid? : check; @decision Valid? -> @queue Retry : no; @api Handler -> @actor User : respond"],
+    { direction: "TB" },
+  );
+  const mermaid = core.flowToMermaid(flow);
+  assert.match(mermaid, /^flowchart TB/);
+  assert.match(mermaid, /\[\("Database"\)\]/);
+  assert.match(mermaid, /\{"Valid\?"\}/);
+  assert.match(mermaid, /\{\{"Retry"\}\}/);
+  assert.match(mermaid, /\[\["Handler"\]\]/);
+  assert.match(mermaid, /\(\["User"\]\)/);
+});
+
+test("parseSequence builds sequenceDiagram with dashed responses and notes", () => {
+  const seq = core.parseSequence([
+    "Client -> Search API : POST /search; Search API --> Client : ranked results",
+    "note over Search API : caches by tenant",
+  ]);
+  assert.deepEqual(seq.participants.map((p) => p.label), ["Client", "Search API"]);
+  assert.equal(seq.events.length, 3);
+  assert.equal(seq.events[1].dashed, true);
+  assert.equal(seq.events[2].type, "note");
+  const mermaid = core.sequenceToMermaid(seq);
+  assert.match(mermaid, /^sequenceDiagram/);
+  assert.match(mermaid, /participant a1 as Client/);
+  assert.match(mermaid, /a1->>a2: POST \/search/);
+  assert.match(mermaid, /a2-->>a1: ranked results/);
+  assert.match(mermaid, /Note over a2: caches by tenant/);
+  assert.match(core.diagramToMermaid(seq), /^sequenceDiagram/);
+});
+
+test("parseState builds stateDiagram-v2 with start/end and transition labels", () => {
+  const st = core.parseState(["[*] -> Idle : boot; Idle -> Running : start; Running -> [*] : done"]);
+  assert.equal(st.nodes.length, 2);
+  assert.equal(st.edges.length, 3);
+  const mermaid = core.stateToMermaid(st);
+  assert.match(mermaid, /^stateDiagram-v2/);
+  assert.match(mermaid, /state "Idle" as s1/);
+  assert.match(mermaid, /state "Running" as s2/);
+  assert.match(mermaid, /\[\*\] --> s1 : boot/);
+  assert.match(mermaid, /s1 --> s2 : start/);
+  assert.match(mermaid, /s2 --> \[\*\] : done/);
+});
+
+test("lintDiagram warns on long unlabeled linear chains but not structured flows", () => {
+  const chain = core.parseFlow(["a -> b -> c -> d -> e -> f -> g -> h"]);
+  assert.equal(core.lintDiagram(chain).length, 1);
+  assert.match(core.lintDiagram(chain)[0], /plain chain/);
+
+  const grouped = core.parseFlow(["[API] a -> b; [Data] b -> c : reads"]);
+  assert.equal(core.lintDiagram(grouped).length, 0);
+  const seq = core.parseSequence(["A -> B : call"]);
+  assert.equal(core.lintDiagram(seq).length, 0);
+});
+
+test("CLI supports sequence and state diagram modes", () => {
+  const seqRun = spawnSync(
+    process.execPath,
+    [CLI, "report", "-t", "Search request", "--diagram", "sequence", "--flow", "Client -> API : POST /search; API --> Client : results", "--no-changes", "--mermaid"],
+    { encoding: "utf8", cwd: tmp },
+  );
+  assert.equal(seqRun.status, 0, seqRun.stderr);
+  assert.match(seqRun.stdout, /^sequenceDiagram/);
+
+  const stateRun = spawnSync(
+    process.execPath,
+    [CLI, "report", "-t", "State", "--diagram", "state", "--flow", "[*] -> Idle : boot; Idle -> Running : start", "--no-changes", "--mermaid"],
+    { encoding: "utf8", cwd: tmp },
+  );
+  assert.equal(stateRun.status, 0, stateRun.stderr);
+  assert.match(stateRun.stdout, /^stateDiagram-v2/);
+
+  const bad = spawnSync(process.execPath, [CLI, "report", "--diagram", "pie", "--flow", "a -> b", "--no-changes"], { encoding: "utf8", cwd: tmp });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /--diagram must be/);
+});
+
+
 test.after(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
