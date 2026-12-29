@@ -13,15 +13,19 @@ The agent supplies only semantics — no Mermaid, no styles, no layout choices.
 - The diagram artifact lives in a file/browser, not in the conversation: no SVG/image tokens in context.
 - Mermaid source is generated programmatically from sanitized labels and fixed class names, so the model can't produce broken Mermaid or fiddly styling.
 - Git status, diff stats, grouping and import edges are collected by the CLI, not narrated by the model.
-- A skill (`skills/visual-report/SKILL.md`) tells the agent to spend ~30–80 tokens calling it and reply with just the report path + 2–4 short bullets.
+- A skill (`skill/SKILL.md`, loaded by Pi as `visual-report`) tells the agent to spend ~30–80 tokens calling it and reply with just the report path + 2–4 short bullets.
 
 ## Install
 
+Install as a Pi package (loads the `visual-report` skill automatically) and link the CLI:
+
 ```sh
+pi install git:github.com/Kirill-Katz/pi-diagram
 ln -sf ~/dev/pi-diagram/bin/pi-diagram ~/.pi/agent/bin/pi-diagram
 ln -sf ~/dev/pi-diagram/bin/pi-diagram ~/.local/bin/pi-diagram
-ln -sfn ~/dev/pi-diagram/skill ~/.pi/agent/skills/visual-report
 ```
+
+For a local checkout, add `"../../dev/pi-diagram"` to `packages` in `~/.pi/agent/settings.json` and symlink the CLI as above.
 
 Reload Pi (or start a new session) to pick up the `visual-report` skill.
 
@@ -89,5 +93,6 @@ Covers flow parsing/markers/merging, label sanitization, Mermaid generation, git
 - `bin/pi-diagram` — CLI entry point
 - `src/core.mjs` — parser, git collector, Mermaid generator, HTML report builder
 - `assets/mermaid.min.js` — vendored Mermaid 11 (MIT) for offline rendering
-- `skill/SKILL.md` — Pi skill describing when and how the agent calls it
+- `skill/SKILL.md` — Pi skill (declared via `pi.skills` in `package.json`) describing when and how the agent calls it
+- `LICENSE`, `assets/LICENSE.mermaid` — MIT licenses for this package and the vendored Mermaid build
 - `tests/selftest.test.mjs` — tests
